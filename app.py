@@ -179,6 +179,47 @@ def load_fda_products() -> pd.DataFrame:
         encoding="utf-8-sig",
     ).fillna("")
 
+@st.cache_data(show_spinner=False)
+def load_medication_interactions() -> pd.DataFrame:
+    """Load the DailyMed medication interaction dataset."""
+    data_path = Path(__file__).resolve().parent/"data"/"cleaned_meds2.csv"
+    if not data_path.exists():
+        return pd.DataFrame()
+    
+    return pd.read_csv(
+        data_path,
+        dtype=str,
+        low_memory=False,).fillna("")
+def search_medication(search_term, med_data):
+    """
+    Allows a user to search brand and generic medication names and returns matching
+    records with their associated drug interaction information.
+    """
+    # converting search term to lowercase
+    search_term = search_term.lower().strip() 
+    # searching for brand names
+    # fillna('') handles missing values, str.lower() makes searches case insensitve, 
+    # regex=False treats special characters as regular text
+    brand_match = med_data['brand_names'].fillna('').str.lower().str.contains(
+        search_term, regex=False
+    )
+    # using same process to search for generic names
+    generic_match = med_data['generic_names'].fillna('').str.lower().str.contains(
+        search_term, regex=False
+    )
+    # combine and use both search results
+    search_results = med_data[brand_match | generic_match]
+    return search_results
+def display_medication_info(search_results):
+    """
+    Extracts and displays relevant medication information from search results to the user.
+    """
+
+    # Extracting the medication information relevant to the user
+    if search_results.empty: # Empty search result scenario
+        return search_results
+    medication_info = search_results[['brand_names', 'generic_names', 'active_ingredients', 'drug_interactions']]
+    return medication_info
 
 def normalized_columns(products: pd.DataFrame) -> dict[str, str]:
     return {
@@ -874,7 +915,7 @@ def render_dashboard_page() -> None:
     products = load_fda_products()
     dashboard_user_name = escape(str(st.session_state.get("user_name", "")).strip() or "User")
     st.markdown('<div class="section-label">User dashboard</div>', unsafe_allow_html=True)
-    heading, add_action, list_action = st.columns([3, 1, 1], gap="small")
+    heading, add_action, list_action, interactions_action = st.columns([3, 1, 1, 1], gap="small")
     with heading:
         st.markdown("### Your medications at a glance")
     with add_action:
@@ -885,7 +926,16 @@ def render_dashboard_page() -> None:
         if st.button("Medication List", key="dashboard_medication_list", type="primary", use_container_width=True):
             st.session_state.current_page = "medication_list"
             st.rerun()
-
+    with interactions_action:
+        if st.button(
+            "Medication Interactions",
+            key="dashboard_medication_interactions",
+            type="primary",
+            use_container_width=True,
+        ):
+            st.session_state.current_page = "interactions"
+            st.rerun()
+            
     dashboard_left, dashboard_right = st.columns([1, 1], gap="medium")
     now = datetime.now()
     with dashboard_left:
@@ -1260,7 +1310,59 @@ def render_edit_medication_page() -> None:
             st.session_state.current_page = "profile"
             st.rerun()
 
+def render_medication_interactions_page():
+    """
+    Displays the DailyMed medication interaction search page
+    """
+    med_data = load_medication_interactions() # load DailyMed dataset
+    st.markdown('<div class="section-label">Medication Safety</div>', unsafe_allow_html=True)
+    st.markdown("### Medication Interactions")
+    st.write('Search for a prescription medication using its brand or generic name to view its potential drug interactions.')
+    if med_data.empty:
+        st.error("The medication interaction dataset could not be loaded")
+        return
+    # Medication search form
+    with st.form(key="medication_search_form"):
+        search_term = st.text_input(
+            "Enter medication name:",
+            placeholder="Search by brand or generic name"
+        )
+        search_button = st.form_submit_button("Search")
+    # Process medication search
+    if search_button:
+        if search_term.strip():
+            results = search_medication(search_term, med_data)
+            medication_info = display_medication_info(results)
 
+            if not medication_info.empty:
+                st.subheader('Medication Search Results')
+                for i, medication in medication_info.iterrows():
+                    st.write('**Brand Name:**', medication['brand_names'])
+                    st.write('**Generic Name:**', medication['generic_names'])
+                    st.write('**Active Ingredients:**', medication['active_ingredients'])
+
+                    with st.expander('Potential Drug Interactions'):
+                        st.write(medication['drug_interactions'])
+                    st.divider() # handles scenarios with multiple matching medication records
+            else:
+                st.warning('Medication information is unavailable for the medication entered.') # This is if the given input has no information in the associated data
+        else:
+            st.warning('Please enter a medication name.') # This is for an empty input
+
+    # Disclaimer 
+    st.caption(
+        'DISCLAIMER: All drug interaction information comes from DailyMed prescribing labels and is intended '
+        'for basic informational uses only. It should not replace professional medical advice.'
+    )
+    # Data source info
+    st.write('Data Source: [DailyMed](https://www.dailymed.nlm.nih.gov/dailymed/about-dailymed.cfm)')
+
+    # return to dashboard
+    if st.button("Return to Dashboard", key="interactions_return"):
+        st.session_state.current_page = "dashboard"
+        st.rerun()
+
+    
 def render_profile_page() -> None:
     products = load_fda_products()
     heading, action = st.columns([3, 1])
@@ -1367,6 +1469,8 @@ elif st.session_state.current_page == "add":
     render_add_medication_page()
 elif st.session_state.current_page == "edit":
     render_edit_medication_page()
+elif st.session_state.current_page == "interactions":
+    render_medication_interactions_page()
 else:
     render_profile_page()
 st.stop()
