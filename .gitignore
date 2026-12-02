@@ -22,3 +22,13 @@ __pycache__/
 
 # VS Code settings
 .vscode/
+
+# ---- ADDED FROM feature/dailymed-data-extraction -----
+
+# Original medication ZIP files
+*.zip
+
+# Full extracted dataset (not uploaded to GitHub due to be VERY large)
+test_medications.csv
+
+# ------------------------------------------------------
