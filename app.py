@@ -194,21 +194,29 @@ def search_medication(search_term, med_data):
     """
     Allows a user to search brand and generic medication names and returns matching
     records with their associated drug interaction information.
+    Prioritizes exact matches before partial matches.
     """
     # converting search term to lowercase
     search_term = search_term.lower().strip() 
     # searching for brand names
     # fillna('') handles missing values, str.lower() makes searches case insensitve, 
-    # regex=False treats special characters as regular text
-    brand_match = med_data['brand_names'].fillna('').str.lower().str.contains(
-        search_term, regex=False
-    )
-    # using same process to search for generic names
-    generic_match = med_data['generic_names'].fillna('').str.lower().str.contains(
-        search_term, regex=False
+    brand_names = med_data['brand_names'].fillna('').str.lower().str.strip()
+    generic_names = med_data['generic_names'].fillna('').str.lower().str.strip()
+    
+    exact_match = (
+        (brand_names == search_term) | (generic_names == search_term)
     )
     # combine and use both search results
-    search_results = med_data[brand_match | generic_match]
+    search_results = med_data[exact_match]
+    # if no exact matches exist, search for partial matches
+    if search_results.empty:
+        brand_match = brand_names.str.contains(search_term, regex=False)
+        generic_match = generic_names.str.contains(search_term, regex=False)
+        search_results = med_data[brand_match|generic_match]
+    # remove completely identical records
+    search_results = search_results.drop_duplicates(
+        subset = ['brand_names', 'generic_names', 'active_ingredients', 'drug_interactions']
+    )
     return search_results
 def display_medication_info(search_results):
     """
@@ -1321,19 +1329,14 @@ def render_medication_interactions_page():
     if med_data.empty:
         st.error("The medication interaction dataset could not be loaded")
         return
-    # Medication search form
-    with st.form(key="medication_search_form"):
-        search_term = st.text_input(
-            "Enter medication name:",
-            placeholder="Search by brand or generic name"
-        )
-        search_button = st.form_submit_button("Search")
-    # Process medication search
-    if search_button:
-        if search_term.strip():
-            results = search_medication(search_term, med_data)
-            medication_info = display_medication_info(results)
+    # option 1: select a medication already saved to the dashboard
+    user_medications = st.session_state.get('medication_names', []) # get medications already saved to the user's dashboard
 
+    if user_medications:
+        selected_medication = st.selectbox('Select a medication from your profile:', user_medications)
+        if st.button('Check Interactions'):
+            results = search_medication(selected_medication, med_data)
+            medication_info = display_medication_info(results)
             if not medication_info.empty:
                 st.subheader('Medication Search Results')
                 for i, medication in medication_info.iterrows():
@@ -1345,10 +1348,39 @@ def render_medication_interactions_page():
                         st.write(medication['drug_interactions'])
                     st.divider() # handles scenarios with multiple matching medication records
             else:
-                st.warning('Medication information is unavailable for the medication entered.') # This is if the given input has no information in the associated data
-        else:
-            st.warning('Please enter a medication name.') # This is for an empty input
+                st.warning('Interaction information is unavailable for the medication entered in the current DailyMed dataset.') # This is if the given input has no information in the associated data
+    else:
+        st.info('You have not added any medications to your profile yet.')
+    st.divider()
+        
+    # option 2: manually search for any medication
+    st.markdown('### Search Another Medication')
+    with st.form(key="medication_search_form"):
+        search_term = st.text_input(
+            "Enter medication name:",
+            placeholder="Search by brand or generic name"
+        )
+        search_button = st.form_submit_button("Search")
+    # Process medication search
+    if search_button:
+        if search_term.strip():
+            results = search_medication(search_term, med_data)
+            medication_info = display_medication_info(results)
+            if not medication_info.empty:
+                st.subheader('Medication Search Results')
+                for i, medication in medication_info.iterrows():
+                    st.write('**Brand Name:**', medication['brand_names'])
+                    st.write('**Generic Name:**', medication['generic_names'])
+                    st.write('**Active Ingredients:**', medication['active_ingredients'])
 
+                    with st.expander('Potential Drug Interactions'):
+                        st.write(medication['drug_interactions'])
+                    st.divider() # handles scenarios with multiple matching medication records
+            else:
+                st.warning('Medication information is unavailable for the medication entered.')
+        else:
+            st.warning('Please enter a medication name.')
+            
     # Disclaimer 
     st.caption(
         'DISCLAIMER: All drug interaction information comes from DailyMed prescribing labels and is intended '
