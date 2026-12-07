@@ -859,7 +859,7 @@ def render_login_page() -> None:
             </div>''',
             unsafe_allow_html=True,
         )
-    st.title("Prescription Pilot 💊")
+    st.title("Prescription Pilot")
     st.subheader("Login")
 
     if not st.session_state.show_login:
