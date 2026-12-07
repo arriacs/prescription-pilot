@@ -8,9 +8,12 @@ from pathlib import Path
 import re
 import sqlite3
 import json
+import ast
 
+import numpy as np
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 
 st.set_page_config(
@@ -24,6 +27,15 @@ PROFILE_COLUMNS = ["Medication Type", "Dosage", "Route", "Frequency", "image"]
 FDA_PRODUCTS_FILE = Path(__file__).parent / "FDA" / "Products.csv"
 DATABASE_FILE = Path(__file__).parent / "prescription_pilot.db"
 LOGIN_IMAGE_FILE = Path(__file__).parent / "Prescription_Pilot_Image.jpg"
+DRUG_MAP_FILE = Path(__file__).parent / "data" / "my_drug_map.csv"  # exported by the side-effect analysis notebook
+DRUG_MAP_SEARCH = [  # other places the notebook may have saved it
+    DRUG_MAP_FILE,
+    Path(__file__).parent / "my_drug_map.csv",
+    Path(__file__).parent / "data_analysis" / "my_drug_map.csv",
+    Path(__file__).parent / "src" / "data_analysis" / "my_drug_map.csv",
+    Path(__file__).parent.parent / "data" / "my_drug_map.csv",
+    Path(__file__).parent.parent / "src" / "data_analysis" / "my_drug_map.csv",
+]
 REMINDER_TIME_BLOCKS = ["Reminder 1", "Reminder 2", "Reminder 3", "Reminder 4", "Reminder 5", "Reminder 6"]
 REMINDER_LABELS = [f"Reminder {number}" for number in range(1, 7)]
 DAY_OF_WEEK_OPTIONS = [
@@ -923,7 +935,7 @@ def render_dashboard_page() -> None:
     products = load_fda_products()
     dashboard_user_name = escape(str(st.session_state.get("user_name", "")).strip() or "User")
     st.markdown('<div class="section-label">User dashboard</div>', unsafe_allow_html=True)
-    heading, add_action, list_action, interactions_action = st.columns([3, 1, 1, 1], gap="small")
+    heading, add_action, list_action, interactions_action, drug_map_action = st.columns([3, 1, 1, 1, 1], gap="small")
     with heading:
         st.markdown("### Your medications at a glance")
     with add_action:
@@ -942,6 +954,15 @@ def render_dashboard_page() -> None:
             use_container_width=True,
         ):
             st.session_state.current_page = "interactions"
+            st.rerun()
+    with drug_map_action:
+        if st.button(
+            "Side Effect Map",
+            key="dashboard_drug_map",
+            type="primary",
+            use_container_width=True,
+        ):
+            st.session_state.current_page = "drug_map"
             st.rerun()
             
     dashboard_left, dashboard_right = st.columns([1, 1], gap="medium")
@@ -1395,6 +1416,360 @@ def render_medication_interactions_page():
         st.rerun()
 
     
+# --- Side effect similarity map ---------------------------------------------------
+# Reads data/my_drug_map.csv (columns: drug, x, y, effects), which the analysis notebook exports.
+# x and y are the notebook's SMACOF positions; similarity is shared side effects / all side effects
+# either medication lists. The page is drawn by the HTML/JavaScript in DRUG_MAP_TEMPLATE below.
+DRUG_MAP_MAX_COLORS = 8  # distinct colors in the palette; extra groups are not allowed
+
+
+def effect_set(value) -> frozenset:
+    """Read one 'effects' cell: a set/list, 'a | b | c', or the text of a frozenset like "frozenset({'a'})"."""
+    if isinstance(value, (set, frozenset, list, tuple, np.ndarray)):
+        return frozenset(str(item).strip() for item in value if str(item).strip())
+    if value is None or (isinstance(value, float) and np.isnan(value)):
+        return frozenset()
+    text = str(value).strip()
+    wrapped = re.match(r"^(?:frozen)?set\((.*)\)$", text, re.S)
+    if wrapped:
+        text = wrapped.group(1).strip()
+    if text[:1] in "{[(":
+        try:
+            return frozenset(str(item).strip() for item in ast.literal_eval(text) if str(item).strip())
+        except (ValueError, SyntaxError):
+            pass
+    return frozenset(item.strip() for item in text.split("|") if item.strip())
+
+
+def average_linkage_groups(distance: np.ndarray, group_count: int) -> np.ndarray:
+    """Merge the two closest groups until group_count remain (average linkage). Returns a group id per row."""
+    count = len(distance)
+    work = np.array(distance, dtype=float)
+    np.fill_diagonal(work, np.inf)
+    size, alive, members = np.ones(count), np.ones(count, bool), {i: [i] for i in range(count)}
+    for _ in range(count - group_count):
+        masked = np.where(alive[:, None] & alive[None, :], work, np.inf)
+        a, b = divmod(int(np.argmin(masked)), count)
+        merged = (size[a] * work[a] + size[b] * work[b]) / (size[a] + size[b])
+        work[a, :], work[:, a] = merged, merged
+        work[a, a] = np.inf
+        work[b, :], work[:, b] = np.inf, np.inf
+        alive[b] = False
+        size[a] += size[b]
+        members[a] += members.pop(b)
+    labels = np.zeros(count, dtype=int)
+    for group, rows in enumerate(members.values()):
+        labels[rows] = group
+    return labels
+
+
+def build_drug_map_html(data, clusters: int = 6) -> str:
+    """Return the interactive map as one HTML string.
+
+    data     : path to the map CSV, or the notebook's map_data DataFrame
+               (drug name in a column called drug/ingredient/name, or in the index)
+    clusters : number of color groups (2 to 8)
+    """
+    df = pd.read_csv(data) if isinstance(data, (str, Path)) else data.copy()
+    if "drug" not in df.columns:
+        for alternative in ("ingredient", "name"):
+            if alternative in df.columns:
+                df = df.rename(columns={alternative: "drug"})
+                break
+        else:
+            df = df.reset_index().rename(columns={df.index.name or "index": "drug"})
+    missing = {"drug", "x", "y", "effects"} - set(df.columns)
+    if missing:
+        raise ValueError(f"The map file needs columns drug, x, y, effects. Missing: {sorted(missing)}")
+    df = df.dropna(subset=["drug", "x", "y"]).reset_index(drop=True)
+    sets = [effect_set(cell) for cell in df["effects"]]
+    keep = [i for i, effects in enumerate(sets) if effects]
+    df, sets = df.iloc[keep].reset_index(drop=True), [sets[i] for i in keep]
+    n = len(df)
+    if n < 3:
+        raise ValueError("Need at least 3 drugs with side effects to build a map.")
+
+    # Similarity: shared side effects / all side effects either drug lists.
+    vocab = sorted(set().union(*sets))
+    column = {term: j for j, term in enumerate(vocab)}
+    has = np.zeros((n, len(vocab)))
+    for i, effects in enumerate(sets):
+        for term in effects:
+            has[i, column[term]] = 1
+    shared = has @ has.T
+    either = has.sum(1)[:, None] + has.sum(1)[None, :] - shared
+    similarity = shared / either
+
+    # Color groups: drugs whose side effect lists overlap most.
+    group_count = max(2, min(clusters, DRUG_MAP_MAX_COLORS, n // 4))
+    distance = 1 - similarity
+    np.fill_diagonal(distance, 0)
+    raw_groups = average_linkage_groups(distance, group_count)
+    order = sorted(set(raw_groups), key=lambda g: -(raw_groups == g).sum())  # biggest group first
+    group_of = np.array([order.index(g) for g in raw_groups])
+    overall = has.mean(0)
+    groups = []
+    for g in range(len(order)):
+        rows = np.where(group_of == g)[0]
+        frequency = has[rows].mean(0)
+        ranked = [j for j in np.argsort(-(frequency - overall)) if frequency[j] >= 0.3] or list(np.argsort(-frequency))
+        terms = [vocab[j] for j in ranked[:3]]
+        groups.append({"label": ", ".join(terms), "short": " & ".join(terms[:2]), "n": int(len(rows))})
+
+    # Positions: the notebook's own, scaled evenly in x and y so distances stay true.
+    xy = df[["x", "y"]].to_numpy(float)
+    xy = xy - xy.min(0)
+    xy = xy / (xy.max() if xy.max() > 0 else 1.0)
+    dims = {"xs": round(float(xy[:, 0].max()), 4) or 1.0, "ys": round(float(xy[:, 1].max()), 4) or 1.0}
+    spots = [tuple(np.round(p, 5)) for p in xy]
+    for spot in set(spots):  # identical lists share a spot: fan them out so each dot can be hovered
+        same = [i for i, other in enumerate(spots) if other == spot]
+        if len(same) > 1:
+            for turn, i in enumerate(same):
+                angle = 2 * np.pi * turn / len(same)
+                xy[i] += 0.014 * np.array([np.cos(angle), np.sin(angle)])
+
+    # Axis labels: the side effects that line up most with each direction.
+    def axis_end(axis: int, sign: int) -> str:
+        offset = xy[:, axis] - xy[:, axis].mean()
+        scored = []
+        for j in range(len(vocab)):
+            if 3 <= has[:, j].sum() <= n - 3:
+                scored.append((sign * np.corrcoef(has[:, j], offset)[0, 1], vocab[j]))
+        scored.sort(reverse=True)
+        return ", ".join(term for score, term in scored[:3] if score > 0.1)
+
+    axes = {"x": {"lo": axis_end(0, -1), "hi": axis_end(0, 1)}, "y": {"lo": axis_end(1, -1), "hi": axis_end(1, 1)}}
+
+    # One record per drug for the page.
+    names = [str(name).strip() for name in df["drug"]]
+    pretty = [name[:1].upper() + name[1:] for name in names]
+    points = []
+    for i in range(n):
+        twins = [j for j in range(n) if j != i and sets[j] == sets[i]]
+        closest = [j for j in np.argsort(-similarity[i]) if j != i and sets[j] != sets[i] and similarity[i, j] > 0][:3]
+        points.append({
+            "n": pretty[i], "x": round(float(xy[i, 0]), 4), "v": round(float(xy[i, 1]), 4),
+            "c": int(group_of[i]), "ef": sorted(sets[i]),
+            "tw": [pretty[j] for j in twins[:5]] + (["+%d more" % (len(twins) - 5)] if len(twins) > 5 else []),
+            "nb": [[int(j), round(float(similarity[i, j]), 2), sorted(sets[i] & sets[j]), int(shared[i, j]), int(either[i, j])]
+                   for j in closest],
+        })
+    payload = {"points": points, "groups": groups, "axes": axes, "dims": dims}
+    return DRUG_MAP_TEMPLATE.replace("__DATA__", json.dumps(payload, separators=(",", ":")).replace("</", "<\\/"))
+
+
+DRUG_MAP_TEMPLATE = r"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Drug similarity</title>
+<style>
+:root{--font:system-ui,-apple-system,"Segoe UI",sans-serif;
+ --surface:#fffdf8;--ink:#3e2b25;--ink2:#78675d;--hair:#e6d7c5;--wash:rgba(62,43,37,.06);--accent:#a9482b;
+ --s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s5:#ee7fac;--s6:#008a17;--s7:#6a4ce2;--s8:#ec4647;--other:#9a9a9a;
+ --shadow:0 8px 28px rgba(62,43,37,.18)}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--surface);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;display:flex;flex-direction:column}
+button,input{font:inherit;color:inherit}
+body{font-family:var(--font)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+header{display:flex;align-items:center;gap:16px;padding:14px 22px 8px;flex-wrap:wrap}
+.search{position:relative;flex:0 1 300px}
+.search input{width:100%;height:36px;padding:0 12px;border:1px solid var(--hair);border-radius:8px;background:var(--surface)}
+.search input:focus{outline:2px solid color-mix(in srgb,var(--accent) 35%,transparent);border-color:var(--accent)}
+#mc{position:absolute;right:34px;top:8px;color:var(--ink2);font-size:12.5px;pointer-events:none}
+#stage{flex:1;min-height:0;display:flex;padding:0 22px 14px}
+#plot{position:relative;flex:1;min-width:0}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:crosshair;touch-action:none}
+canvas.pan{cursor:grab}canvas.drag{cursor:grabbing}canvas.hit{cursor:pointer}
+#legend{flex:0 0 250px;padding:6px 0 0 14px;overflow:auto}
+.lt{font-size:15px;margin:0 0 8px 8px}
+.lg{display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:0;background:none;padding:6px 8px;border-radius:8px;cursor:pointer}
+.lg:hover{background:var(--wash)}
+.lg[aria-pressed=true]{background:var(--wash);font-weight:600}
+.lg .dot{width:14px;height:14px;border-radius:50%;flex:none;background:color-mix(in srgb,var(--c) 50%,transparent);border:1.5px solid var(--c)}
+.lg .ct{margin-left:auto;color:var(--ink2);font-size:12.5px;font-weight:400}
+.sw{width:10px;height:10px;border-radius:50%;flex:none;display:inline-block}
+#tip{position:fixed;z-index:10;pointer-events:none;display:none;width:min(340px,calc(100vw - 16px));background:var(--surface);border:1px solid var(--hair);border-radius:12px;padding:12px 14px;box-shadow:var(--shadow)}
+#tip .nm{font-weight:650;font-size:15px;line-height:1.3}
+.sec{color:var(--ink2);font-size:12.5px}
+.grp{display:flex;align-items:center;gap:8px;margin-top:6px;font-weight:550}
+.lab{margin-top:12px;font-size:12.5px;color:var(--ink2)}
+.tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}
+.tag{border:1px solid var(--hair);border-radius:999px;padding:1px 9px;font-size:12.5px}
+.simrow{padding-top:8px}
+.l1{display:flex;align-items:center;gap:8px;font-weight:550}
+.nn{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.l1 b{margin-left:auto;font-weight:600;font-variant-numeric:tabular-nums}
+.l2{margin:2px 0 0 18px;color:var(--ink2);font-size:12.5px}
+@media (max-width:760px){header,#stage{padding-left:14px;padding-right:14px}.search{flex-basis:100%}
+ #stage{flex-direction:column-reverse}#legend{flex:none;max-height:34%;padding:8px 0 0}}
+body{border:1px solid var(--hair)}
+header{padding-top:8px}
+</style></head><body>
+<header>
+ <div class="search"><input id="q" type="search" placeholder="Search a drug or side effect" autocomplete="off" aria-label="Search for a drug or side effect"><span id="mc"></span></div>
+</header>
+<main id="stage">
+ <div id="plot"><canvas id="cv" tabindex="0" aria-label="Scatter plot of drugs. The closer two dots are, the more side effects the drugs share. Scroll to zoom, drag to pan."></canvas></div>
+ <aside id="legend" aria-label="Filter by group"></aside>
+</main>
+<div id="tip" role="tooltip"></div>
+<script>
+const D=__DATA__,P=D.points,G=D.groups,AX=D.axes,DM=D.dims,N=P.length;
+const $=id=>document.getElementById(id);
+function h(tag,props,...kids){const e=document.createElement(tag);for(const k in props||{}){const v=props[k];if(k==='class')e.className=v;else if(k==='style')e.style.cssText=v;else if(k.startsWith('on'))e[k]=v;else e.setAttribute(k,v)}for(const c of kids.flat(Infinity)){if(c==null||c===false||c===0)continue;e.append(c.nodeType?c:document.createTextNode(String(c)))}return e}
+const fill=(el,...kids)=>{el.replaceChildren(...kids.flat(Infinity).filter(c=>c!=null&&c!==false&&c!==0));return el};
+const swv=k=>k<8?'var(--s'+(k+1)+')':'var(--other)';
+const fmt=n=>n.toLocaleString();
+const gOf=k=>G[Math.min(k,G.length-1)];
+const gi=i=>Math.min(P[i].c,G.length-1);
+const low=P.map(p=>(p.n+' '+p.ef.join(' ')).toLowerCase());
+const cv=$('cv'),ctx=cv.getContext('2d');
+let W=0,H=0,dpr=1,view={k:1,ox:0,oy:0},only=-1,matches=null,pin=-1,hov=-1,raf=0,anim=0;
+const X=new Float32Array(N),Y=new Float32Array(N),C={s:[]};
+const M={l:66,t:14,r:10,b:64};
+const R=()=>({l:M.l,t:M.t,w:Math.max(60,W-M.l-M.r),h:Math.max(60,H-M.t-M.b)});
+// the notebook's positions are drawn at equal scale in x and y, so distances stay true
+function base(){const r=R(),sc=Math.min(r.w/DM.xs,r.h/DM.ys)*.9;return{r,sc,bx:(r.w-DM.xs*sc)/2,by:(r.h-DM.ys*sc)/2}}
+const uOf=(p,B)=>B.bx+p.x*B.sc,wOf=(p,B)=>B.by+(DM.ys-p.v)*B.sc;
+const vis=i=>only<0||gi(i)===only;
+const shown=i=>vis(i)&&(!matches||matches.has(i));
+let FONT='system-ui,sans-serif';
+function readColors(){const cs=getComputedStyle(document.documentElement),g=n=>cs.getPropertyValue(n).trim();FONT=g('--font')||FONT;C.s=[1,2,3,4,5,6,7,8].map(i=>g('--s'+i));C.other=g('--other');C.surface=g('--surface');C.ink=g('--ink');C.ink2=g('--ink2')}
+const col=k=>k<8?C.s[k]:C.other;
+
+// ---- drawing ----------------------------------------------------------
+function draw(){if(!raf)raf=requestAnimationFrame(render)}
+function render(){raf=0;const B=base(),r=B.r,k=view.k;ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle=C.surface;ctx.fillRect(0,0,W,H);
+ const rad=Math.min(13,7.5+Math.log2(k)*1.6),K=G.length,bright=Array.from({length:K},()=>[]),dim=Array.from({length:K},()=>[]);
+ for(let i=0;i<N;i++){const p=P[i];X[i]=r.l+uOf(p,B)*k+view.ox;Y[i]=r.t+wOf(p,B)*k+view.oy;if(!vis(i))continue;
+  if(X[i]<r.l-14||X[i]>r.l+r.w+14||Y[i]<r.t-14||Y[i]>r.t+r.h+14)continue;(!matches||matches.has(i)?bright:dim)[gi(i)].push(i)}
+ ctx.save();ctx.beginPath();ctx.rect(r.l,r.t,r.w,r.h);ctx.clip();
+ const paint=(arr,fa,sa,rd)=>{for(let c=0;c<K;c++){const a=arr[c];if(!a.length)continue;ctx.beginPath();for(const i of a){ctx.moveTo(X[i]+rd,Y[i]);ctx.arc(X[i],Y[i],rd,0,6.2832)}
+  ctx.globalAlpha=fa;ctx.fillStyle=col(c);ctx.fill();ctx.globalAlpha=sa;ctx.strokeStyle=col(c);ctx.lineWidth=1.2;ctx.stroke()}ctx.globalAlpha=1};
+ paint(dim,.06,.14,rad*.85);paint(bright,.5,.95,rad);
+ const f=pin>=0?pin:hov;
+ if(f>=0&&shown(f)){ctx.strokeStyle=C.ink;ctx.lineWidth=1;ctx.globalAlpha=.35;for(const e of P[f].nb){ctx.beginPath();ctx.moveTo(X[f],Y[f]);ctx.lineTo(X[e[0]],Y[e[0]]);ctx.stroke()}
+  ctx.globalAlpha=1;ctx.lineWidth=1.6;for(const e of P[f].nb){ctx.beginPath();ctx.arc(X[e[0]],Y[e[0]],rad+3,0,6.2832);ctx.stroke()}
+  ctx.lineWidth=2.6;ctx.beginPath();ctx.arc(X[f],Y[f],rad+4,0,6.2832);ctx.stroke()}
+ // drug names once there is room: zoomed in, one group isolated, or a short list of matches
+ if(k>=2||only>=0||(matches&&matches.size<=30)){const boxes=[];ctx.font='12px '+FONT;ctx.textBaseline='middle';ctx.textAlign='left';ctx.lineJoin='round';
+  for(const arr of bright)for(const i of arr){const t=P[i].n,w=ctx.measureText(t).width,x=X[i]+rad+4,y=Y[i],bx=[x-2,y-8,x+w+2,y+8];
+   if(x<r.l||x+w>r.l+r.w||y<r.t||y>r.t+r.h)continue;let hit=false;for(const o of boxes)if(bx[0]<o[2]&&bx[2]>o[0]&&bx[1]<o[3]&&bx[3]>o[1]){hit=true;break}if(hit)continue;boxes.push(bx);
+   ctx.lineWidth=3.5;ctx.strokeStyle=C.surface;ctx.strokeText(t,x,y);ctx.fillStyle=C.ink;ctx.fillText(t,x,y)}}
+ ctx.restore();
+ // axes: lines on the left and bottom only, like a classic scatter plot
+ ctx.strokeStyle=C.ink;ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(r.l,r.t);ctx.lineTo(r.l,r.t+r.h);ctx.lineTo(r.l+r.w,r.t+r.h);ctx.stroke();
+ ctx.font='13px '+FONT;ctx.textBaseline='alphabetic';
+ const clip=(t,w)=>{while(t.length>3&&ctx.measureText(t).width>w)t=t.slice(0,-2);return t};
+ const half=r.w/2-10;ctx.fillStyle=C.ink2;ctx.textAlign='left';if(AX.x.lo)ctx.fillText(clip('← '+AX.x.lo,half),r.l,r.t+r.h+24);ctx.textAlign='right';if(AX.x.hi)ctx.fillText(clip(AX.x.hi+' →',half),r.l+r.w,r.t+r.h+24);
+ ctx.fillStyle=C.ink;ctx.textAlign='center';ctx.fillText('Side-effect profile, axis 1',r.l+r.w/2,r.t+r.h+48);
+ ctx.save();ctx.translate(r.l-14,r.t+r.h);ctx.rotate(-Math.PI/2);const hy=r.h/2-10;ctx.fillStyle=C.ink2;ctx.textAlign='left';if(AX.y.lo)ctx.fillText(clip('← '+AX.y.lo,hy),0,0);ctx.textAlign='right';if(AX.y.hi)ctx.fillText(clip(AX.y.hi+' →',hy),r.h,0);
+ ctx.fillStyle=C.ink;ctx.textAlign='center';ctx.fillText('Side-effect profile, axis 2',r.h/2,-24);ctx.restore()}
+
+// ---- view: zoom, pan, fit ---------------------------------------------
+function goView(t){cancelAnimationFrame(anim);if(matchMedia('(prefers-reduced-motion:reduce)').matches){view=t;draw();return}
+ const a={...view},t0=performance.now(),step=now=>{const u=Math.min(1,(now-t0)/260),e=1-Math.pow(1-u,3);view={k:a.k+(t.k-a.k)*e,ox:a.ox+(t.ox-a.ox)*e,oy:a.oy+(t.oy-a.oy)*e};draw();if(u<1)anim=requestAnimationFrame(step)};anim=requestAnimationFrame(step)}
+function zoomAt(f,mx,my){const r=R(),nk=Math.max(1,Math.min(40,view.k*f));f=nk/view.k;if(nk===1){view={k:1,ox:0,oy:0}}else view={k:nk,ox:(mx-r.l)-(mx-r.l-view.ox)*f,oy:(my-r.t)-(my-r.t-view.oy)*f};draw()}
+function fitShown(){const B=base(),r=B.r;let u0=1e9,u1=-1e9,v0=1e9,v1=-1e9,c=0;for(let i=0;i<N;i++){if(!shown(i))continue;c++;const u=uOf(P[i],B),w=wOf(P[i],B);u0=Math.min(u0,u);u1=Math.max(u1,u);v0=Math.min(v0,w);v1=Math.max(v1,w)}
+ if(!c||(only<0&&!matches))return goView({k:1,ox:0,oy:0});
+ const k=Math.max(1,Math.min(8,.78*r.w/Math.max(90,u1-u0),.78*r.h/Math.max(90,v1-v0)));goView({k,ox:r.w/2-(u0+u1)/2*k,oy:r.h/2-(v0+v1)/2*k})}
+function nearest(mx,my){const r=R();if(mx<r.l||mx>r.l+r.w||my<r.t||my>r.t+r.h)return -1;let b=-1,bd=16*16;
+ for(let i=0;i<N;i++){if(!shown(i))continue;const dx=X[i]-mx,dy=Y[i]-my,d=dx*dx+dy*dy;if(d<bd){bd=d;b=i}}return b}
+
+// ---- hover card: which side effects this drug shares with its closest matches
+const tags=a=>h('div',{class:'tags'},a.map(t=>h('span',{class:'tag'},t)));
+function simRow(e){const[j,v,sh,ns,nu]=e;return h('div',{class:'simrow'},
+ h('div',{class:'l1'},h('span',{class:'sw',style:'background:'+swv(P[j].c)}),h('span',{class:'nn'},P[j].n),h('b',null,Math.round(v*100)+'%')),
+ h('div',{class:'l2'},ns+' of '+nu+' effects in common: '+sh.join(', ')))}
+function tipBody(i){const p=P[i],ef=p.ef.length>10?p.ef.slice(0,10).concat('+'+(p.ef.length-10)+' more'):p.ef;return[
+ h('div',{class:'nm'},p.n),h('div',{class:'grp'},h('span',{class:'sw',style:'background:'+swv(p.c)}),gOf(p.c).label),
+ p.tw.length>0&&h('div',{class:'sec',style:'margin-top:6px'},'Same list as '+p.tw.join(', ')),
+ h('div',{class:'lab'},'Lists '+p.ef.length+' side effects'),tags(ef),
+ p.nb.length>0&&[h('div',{class:'lab'},'Most similar drugs'),p.nb.map(simRow)]]}
+function place(x,y){const t=$('tip'),w=t.offsetWidth,hh=t.offsetHeight;t.style.left=Math.max(8,Math.min(x+16,innerWidth-w-8))+'px';t.style.top=Math.max(8,Math.min(y+16,innerHeight-hh-8))+'px'}
+function show(i,x,y){const t=$('tip');fill(t,tipBody(i));t.style.display='block';place(x,y)}
+function hide(){$('tip').style.display='none'}
+function setPin(i,x,y){pin=i;show(i,x,y);draw()}
+function clearPin(){if(pin>=0){pin=-1;hide();draw()}}
+
+// ---- pointer ------------------------------------------------------------
+const ptrs=new Map();let moved=0;
+cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});moved=0;cancelAnimationFrame(anim);if(view.k>1)cv.classList.add('drag')});
+cv.addEventListener('pointermove',e=>{const b=cv.getBoundingClientRect(),mx=e.clientX-b.left,my=e.clientY-b.top,pp=ptrs.get(e.pointerId);
+ if(pp){const dx=e.clientX-pp.x,dy=e.clientY-pp.y;
+  if(ptrs.size===2){const o=[...ptrs.entries()].find(([id])=>id!==e.pointerId)[1],d0=Math.hypot(pp.x-o.x,pp.y-o.y),d1=Math.hypot(e.clientX-o.x,e.clientY-o.y);if(d0>0)zoomAt(d1/d0,(e.clientX+o.x)/2-b.left,(e.clientY+o.y)/2-b.top);moved=9}
+  else{moved+=Math.abs(dx)+Math.abs(dy);if(moved>4&&view.k>1){view.ox+=dx;view.oy+=dy;hide();draw()}}
+  pp.x=e.clientX;pp.y=e.clientY;return}
+ if(pin>=0)return;const i=nearest(mx,my);cv.classList.toggle('hit',i>=0);
+ if(i!==hov){hov=i;i>=0?show(i,e.clientX,e.clientY):hide();draw()}else if(i>=0)place(e.clientX,e.clientY)});
+cv.addEventListener('pointerup',e=>{const was=ptrs.size;ptrs.delete(e.pointerId);cv.classList.remove('drag');
+ if(was===1&&moved<=4){const b=cv.getBoundingClientRect(),i=nearest(e.clientX-b.left,e.clientY-b.top);i>=0?setPin(i,e.clientX,e.clientY):clearPin()}});
+cv.addEventListener('pointercancel',e=>{ptrs.delete(e.pointerId);cv.classList.remove('drag')});
+cv.addEventListener('pointerleave',()=>{if(pin<0&&!ptrs.size){hov=-1;hide();draw()}});
+cv.addEventListener('wheel',e=>{e.preventDefault();clearPin();const b=cv.getBoundingClientRect();zoomAt(Math.exp(-e.deltaY*(e.ctrlKey?.01:.0016)),e.clientX-b.left,e.clientY-b.top);cv.classList.toggle('pan',view.k>1)},{passive:false});
+cv.addEventListener('dblclick',()=>{clearPin();goView({k:1,ox:0,oy:0})});
+addEventListener('keydown',e=>{if(e.key==='Escape')clearPin()});
+
+// ---- legend (filter) -------------------------------------------------------
+function renderLegend(){fill($('legend'),h('p',{class:'lt'},'Side-effect group'),G.map((g,k)=>h('button',{class:'lg','aria-pressed':String(only===k),title:g.label,style:'--c:'+swv(k),
+ onclick:()=>{only=only===k?-1:k;clearPin();hov=-1;hide();renderLegend();fitShown();draw()}},h('span',{class:'dot'}),g.short||g.label,h('span',{class:'ct'},fmt(g.n)))))}
+
+// ---- search: drug names and side effects ------------------------------------
+const q=$('q');
+q.oninput=()=>{const s=q.value.trim().toLowerCase();clearPin();hov=-1;hide();matches=null;if(s){matches=new Set();low.forEach((t,i)=>{if(t.includes(s))matches.add(i)})}
+ $('mc').textContent=matches?fmt(matches.size)+(matches.size===1?' match':' matches'):'';fitShown();draw()};
+q.onkeydown=e=>{if(e.key==='Escape'){q.value='';q.oninput()}
+ else if(e.key==='Enter'&&matches&&matches.size){const f=[...matches].find(vis);if(f===undefined)return;const B=base(),r=B.r,k=Math.max(view.k,3);
+  goView({k,ox:r.w/2-uOf(P[f],B)*k,oy:r.h/2-wOf(P[f],B)*k});setTimeout(()=>{const b=cv.getBoundingClientRect();pin=f;show(f,b.left+r.l+r.w/2,b.top+r.t+r.h/2);draw()},300)}};
+
+// ---- sizing -----------------------------------------------------------------
+function size(){dpr=window.devicePixelRatio||1;const b=$('plot').getBoundingClientRect();W=b.width;H=b.height;cv.width=Math.round(W*dpr);cv.height=Math.round(H*dpr);draw()}
+let rt=0;addEventListener('resize',()=>{clearTimeout(rt);rt=setTimeout(()=>{clearPin();size()},100)});
+readColors();renderLegend();size();
+</script></body></html>
+"""
+
+
+@st.cache_data(show_spinner=False)
+def load_drug_map_html(source: str, clusters: int = 6) -> str:
+    """Build the side-effect similarity map from my_drug_map.csv."""
+    return build_drug_map_html(source, clusters=clusters)
+
+
+def render_drug_map_page() -> None:
+    """Interactive map of which medications list similar side effects."""
+    st.markdown('<div class="section-label">Medication Safety</div>', unsafe_allow_html=True)
+    st.markdown("### Side Effect Similarity")
+    st.write(
+        "Each dot is a medication ingredient. The closer two dots are, the more side effects their prescribing "
+        "labels list in common. Hover a dot to see which ones they share, or search by medication or side effect."
+    )
+    map_file = next((path for path in DRUG_MAP_SEARCH if path.exists()), None)
+    if map_file is None:
+        st.error(
+            f"The side effect similarity data could not be loaded. Save the notebook's map as "
+            f"{DRUG_MAP_FILE} (in your notebook: map_data.to_csv(\"data/my_drug_map.csv\"))."
+        )
+    else:
+        try:
+            components.html(load_drug_map_html(str(map_file), 6), height=760, scrolling=False)
+        except Exception as error:  # a bad map file should not take down the app
+            st.error(f"The side effect map could not be built: {error}")
+    st.caption(
+        "Only medications whose DailyMed label gives a complete list of recognized most-common side effects are "
+        "included, so every comparison is based on full lists. Similarity is the number of shared side effects "
+        "divided by all side effects either medication lists. This is for general information only and does not "
+        "replace professional medical advice."
+    )
+    st.write("Data Source: [DailyMed](https://www.dailymed.nlm.nih.gov/dailymed/about-dailymed.cfm)")
+    if st.button("Return to Dashboard", key="drug_map_return"):
+        st.session_state.current_page = "dashboard"
+        st.rerun()
+
+
 def render_profile_page() -> None:
     products = load_fda_products()
     heading, action = st.columns([3, 1])
@@ -1503,6 +1878,8 @@ elif st.session_state.current_page == "edit":
     render_edit_medication_page()
 elif st.session_state.current_page == "interactions":
     render_medication_interactions_page()
+elif st.session_state.current_page == "drug_map":
+    render_drug_map_page()
 else:
     render_profile_page()
 st.stop()
