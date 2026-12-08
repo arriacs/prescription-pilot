@@ -31,4 +31,6 @@ __pycache__/
 # Full extracted dataset (not uploaded to GitHub due to be VERY large)
 test_medications.csv
 
+# Local SQLite databases
+*.db
 # ------------------------------------------------------

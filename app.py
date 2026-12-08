@@ -95,8 +95,14 @@ def slots_to_storage(values: list[str]) -> str:
 def create_database() -> None:
     with sqlite3.connect(DATABASE_FILE) as connection:
         connection.execute(
+            """CREATE TABLE IF NOT EXISTS Users (
+                name TEXT PRIMARY KEY COLLATE NOCASE
+            )"""
+        )
+        connection.execute(
             """CREATE TABLE IF NOT EXISTS MedicationProfile (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_name TEXT NOT NULL DEFAULT '',
                 medication_name TEXT NOT NULL,
                 medication_type TEXT NOT NULL,
                 dosage TEXT NOT NULL,
@@ -116,7 +122,28 @@ def create_database() -> None:
             connection.execute(
                 "ALTER TABLE MedicationProfile ADD COLUMN healthcare_provider_approved INTEGER NOT NULL DEFAULT 0"
             )
-def load_saved_state() -> tuple[pd.DataFrame, list[str], dict, dict, dict, dict]:
+        if "user_name" not in medication_columns:
+            connection.execute(
+                "ALTER TABLE MedicationProfile ADD COLUMN user_name TEXT NOT NULL DEFAULT ''"
+            )
+
+def find_account(name: str) -> str | None:
+    create_database()
+    with sqlite3.connect(DATABASE_FILE) as connection:
+        row = connection.execute("SELECT name FROM Users WHERE name = ?", (name,)).fetchone()
+    return row[0] if row else None
+
+
+def create_user(name: str) -> bool:
+    create_database()
+    try:
+        with sqlite3.connect(DATABASE_FILE) as connection:
+            connection.execute("INSERT INTO Users (name) VALUES (?)", (name,))
+    except sqlite3.IntegrityError:
+        return False
+    return True
+
+def load_saved_state(user_name: str) -> tuple[pd.DataFrame, list[str], dict, dict, dict, dict]:
     create_database()
     profile_rows = []
     names = []
@@ -129,7 +156,8 @@ def load_saved_state() -> tuple[pd.DataFrame, list[str], dict, dict, dict, dict]
         medication_rows = connection.execute(
             """SELECT medication_name, medication_type, dosage, route, frequency,
                       image_name, image_bytes, reminder_time, time_slot, healthcare_provider_approved
-               FROM MedicationProfile ORDER BY id"""
+               FROM MedicationProfile WHERE user_name = ? ORDER BY id""",
+               (user_name,),
         ).fetchall()
     for row in medication_rows:
         name, medication_type, dosage, route, frequency, image_name, image_bytes, reminder_text, slot, approved = row
@@ -151,8 +179,11 @@ def load_saved_state() -> tuple[pd.DataFrame, list[str], dict, dict, dict, dict]
 
 
 def initialize_state() -> None:
-    """Create the in-session MedicationProfile table and image store."""
-    if "state_loaded_from_database" not in st.session_state:
+    """Load the logged-in user's medications into session state."""
+    user_name = st.session_state.get("user_name")
+    if not st.session_state.get("is_authenticated") or not user_name:
+        return
+    if st.session_state.get("state_loaded_for_user") != user_name:
         (
             st.session_state.medication_profile,
             st.session_state.medication_names,
@@ -160,8 +191,9 @@ def initialize_state() -> None:
             st.session_state.medication_reminder_times,
             st.session_state.medication_time_slots,
             st.session_state.healthcare_provider_approved,
-        ) = load_saved_state()
-        st.session_state.state_loaded_from_database = True
+        ) = load_saved_state(user_name)
+        st.session_state.state_loaded_for_user = user_name
+        st.session_state.pop("remainder_actions", None)
     if "reminder_actions" not in st.session_state:
         st.session_state.reminder_actions = {
             name: {
@@ -448,7 +480,7 @@ def add_medication(
     image_bytes: bytes,
     time_slots: list[str],
 ) -> None:
-    """Append one completed medication row to MedicationProfile."""
+    """Append one completed medication row to MedicationProfile for the logged-in user."""
     new_row = pd.DataFrame(
         [
             {
@@ -479,11 +511,11 @@ def add_medication(
     with sqlite3.connect(DATABASE_FILE) as connection:
         connection.execute(
             """INSERT INTO MedicationProfile
-               (medication_name, medication_type, dosage, route, frequency,
+               (user_name, medication_name, medication_type, dosage, route, frequency,
                 image_name, image_bytes, reminder_time, time_slot)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (name, medication_type, dosage, route, frequency, image_name,
-             image_bytes, times_to_storage(reminder_times), slots_to_storage(time_slots)),
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (st.session_state.user_name, name, medication_type, dosage, route, frequency,
+             image_name, image_bytes, times_to_storage(reminder_times), slots_to_storage(time_slots)),
         )
 
 
@@ -491,8 +523,8 @@ def remove_medication(name: str, index: int) -> None:
     """Remove a medication from the database and the current session."""
     with sqlite3.connect(DATABASE_FILE) as connection:
         connection.execute(
-            "DELETE FROM MedicationProfile WHERE id = (SELECT id FROM MedicationProfile ORDER BY id LIMIT 1 OFFSET ?)",
-            (index,),
+            "DELETE FROM MedicationProfile WHERE id = (SELECT id FROM MedicationProfile WHERE user_name = ? ORDER BY id LIMIT 1 OFFSET ?)",
+            (st.session_state.user_name, index),
         )
 
     st.session_state.medication_profile = st.session_state.medication_profile.drop(index).reset_index(drop=True)
@@ -506,13 +538,13 @@ def remove_medication(name: str, index: int) -> None:
 
 
 def approve_medication(name: str, index: int) -> None:
-    """Record healthcare-provider approval for a red-flagged medication."""
+    """Record healthcare-provider approval for one of the logged-in user's red-flagged medications."""
     with sqlite3.connect(DATABASE_FILE) as connection:
         connection.execute(
             """UPDATE MedicationProfile
                SET healthcare_provider_approved = 1
-               WHERE id = (SELECT id FROM MedicationProfile ORDER BY id LIMIT 1 OFFSET ?)""",
-            (index,),
+               WHERE id = (SELECT id FROM MedicationProfile WHERE user_name = ? ORDER BY id LIMIT 1 OFFSET ?)""",
+            (st.session_state.user_name, index),
         )
     st.session_state.healthcare_provider_approved[name] = True
 
@@ -530,27 +562,28 @@ def update_medication(
     image_name: str | None = None,
     image_bytes: bytes | None = None,
 ) -> None:
-    """Update one MedicationProfile row in SQLite and in session state."""
+    """Update one of the logged-in user's MedicationProfile rows in SQLite and session state."""
     with sqlite3.connect(DATABASE_FILE) as connection:
         if image_name is None or image_bytes is None:
             connection.execute(
                 """UPDATE MedicationProfile
                    SET medication_name = ?, medication_type = ?, dosage = ?, route = ?,
-                       frequency = ?, reminder_time = ?, time_slot = ?, healthcare_provider_approved = 0
-                   WHERE id = (SELECT id FROM MedicationProfile ORDER BY id LIMIT 1 OFFSET ?)""",
-                (name, medication_type, dosage, route, frequency,
-                 times_to_storage(reminder_times), slots_to_storage(time_slots), index),
+                       frequency = ?, image_name = ?, image_bytes = ?, reminder_time = ?, time_slot = ?, healthcare_provider_approved = 0
+                   WHERE id = (SELECT id FROM MedicationProfile WHERE user_name = ? ORDER BY id LIMIT 1 OFFSET ?)""",
+                (name, medication_type, dosage, route, frequency, image_name, image_bytes,
+                 times_to_storage(reminder_times), slots_to_storage(time_slots),
+                 st.session_state.user_name, index),
             )
         else:
             connection.execute(
                 """UPDATE MedicationProfile
                    SET medication_name = ?, medication_type = ?, dosage = ?, route = ?,
                        frequency = ?, image_name = ?, image_bytes = ?, reminder_time = ?, time_slot = ?, healthcare_provider_approved = 0
-                   WHERE id = (SELECT id FROM MedicationProfile ORDER BY id LIMIT 1 OFFSET ?)""",
+                   WHERE id = (SELECT id FROM MedicationProfile WHERE user_name = ? ORDER BY id LIMIT 1 OFFSET ?)""",
                 (name, medication_type, dosage, route, frequency, image_name, image_bytes,
-                 times_to_storage(reminder_times), slots_to_storage(time_slots), index),
+                 times_to_storage(reminder_times), slots_to_storage(time_slots),
+                 st.session_state.user_name, index),
             )
-
     st.session_state.medication_profile.loc[index] = [medication_type, dosage, route, frequency, image_name or st.session_state.medication_profile.loc[index, "image"]]
     st.session_state.medication_names[index] = name
     if old_name != name:
@@ -683,7 +716,7 @@ st.markdown(
     }
     .stApp { background: var(--cream); color: var(--brown); }
     .main { background: var(--cream); }
-    .block-container { max-width: 1180px; padding-top: 1.7rem; padding-bottom: 3rem; }
+    .block-container { max-width: 1180px; padding-top: 4.5rem; padding-bottom: 3rem; }
     h1, h2, h3, h4 { font-family: Georgia, 'Times New Roman', serif !important; color: var(--brown) !important; }
     h2, h3 { letter-spacing: -0.02em; }
     p, label, .stCaption, [data-testid="stMarkdownContainer"] { color: var(--muted-brown); }
@@ -839,26 +872,35 @@ if "is_authenticated" not in st.session_state:
 def submit_name() -> None:
     name = st.session_state.name_input.strip()
     if name == "":
-        st.session_state.name_warning = True
-    else:
-        st.session_state.name_warning = False
-        st.session_state.user_name = name
-        st.session_state.is_new_user = False
-        st.session_state.is_authenticated = True
-        st.session_state.current_page = "dashboard"
-
+        st.session_state.name_warning = "Please enter your first name :)"
+        return
+    saved_name = find_account(name)
+    if saved_name is None:
+        st.session_state.name_warning = "No account found with that name. Please create an account first"
+        return
+    st.session_state.name_warning = ""
+    st.session_state.user_name = saved_name
+    st.session_state.is_new_user = False
+    st.session_state.is_authenticated = True
+    st.session_state.current_page = "dashboard"
 
 def create_account() -> None:
     name = st.session_state.signup_name.strip()
     if name == "":
-        st.session_state.signup_warning = True
+        st.session_state.signup_warning = "Please enter your first name :)"
+    elif not create_user(name):
+        st.session_state.signup_warning = "That name already has an account. Please go back and log in."
     else:
-        st.session_state.signup_warning = False
+        st.session_state.signup_warning = ""
         st.session_state.user_name = name
         st.session_state.is_new_user = True
         st.session_state.is_authenticated = True
         st.session_state.current_page = "dashboard"
 
+def go_back_to_welcome() -> None:
+    st.session_state.show_login = False
+    st.session_state.name_warning = ""
+    st.session_state.name_input = ""
 
 def render_login_page() -> None:
     st.markdown('<div class="auth-card">', unsafe_allow_html=True)
@@ -871,17 +913,25 @@ def render_login_page() -> None:
             </div>''',
             unsafe_allow_html=True,
         )
-    st.title("Prescription Pilot 💊")
+    st.title("Prescription Pilot")
     st.subheader("Login")
 
     if not st.session_state.show_login:
         if st.button("Log in", key="login_button", type="primary", use_container_width=True):
             st.session_state.show_login = True
+            st.session_state.name_warning = ""
             st.rerun()
     else:
-        st.text_input("Enter First Name", key="name_input", on_change=submit_name)
+        with st.form("login_form"):
+            st.text_input("Enter First Name", key="name_input")
+            if st.form_submit_button("Log in", type="primary", use_container_width=True):
+                submit_name()
+                if st.session_state.is_authenticated:
+                    st.rerun()
+        warning_slot = st.empty()
         if st.session_state.get("name_warning"):
-            st.warning("Please enter your first name :)")
+            warning_slot.warning(st.session_state.name_warning)
+        st.button("‹ Back", key="login_back_button", on_click=go_back_to_welcome, use_container_width=True)
 
     if st.button("Create Account", key="create_account_button", use_container_width=True):
         st.session_state.auth_page = "signup"
@@ -895,7 +945,7 @@ def render_signup_page() -> None:
     st.title("Create Account")
     st.text_input("Sign up with your first name", key="signup_name", on_change=create_account)
     if st.session_state.get("signup_warning"):
-        st.warning("Please enter your first name :)")
+        st.warning(st.session_state.signup_warning)
 
     if st.button("Back to login", key="back_to_login_button", use_container_width=True):
         st.session_state.show_login = False
@@ -929,6 +979,19 @@ elif st.query_params.get("page") in {"dashboard", "add", "medication_list"}:
     st.session_state.current_page = st.query_params["page"]
     st.query_params.clear()
 
+def log_out() -> None:
+    st.session_state.clear()
+
+
+def render_account_bar() -> None:
+    bar_left, bar_right = st.columns([4, 1])
+    with bar_left:
+        st.markdown(
+            f'<div class="section-label">Signed in as {escape(str(st.session_state.user_name))}</div>',
+            unsafe_allow_html=True,
+        )
+    with bar_right:
+        st.button("Log out", key="logout_button", on_click=log_out, use_container_width=True)
 
 @st.fragment(run_every="60s")
 def render_dashboard_page() -> None:
@@ -1046,7 +1109,7 @@ def render_dashboard_page() -> None:
                 empty_message = "No medications are due right now."
             else:
                 empty_message = "Your dose notifications will appear here after you add a medication."
-            st.markdown(f'<p style="color:#f3d4bb;">{empty_message}</p>', unsafe_allow_html=True)
+            st.markdown(f'<p style="color:#3e2b25;">{empty_message}</p>', unsafe_allow_html=True)
 
         for name, reminder_time, reminder_index, snooze_expired, marker in due_medications:
             reminder_label = REMINDER_LABELS[reminder_index]
@@ -1081,7 +1144,7 @@ def render_dashboard_page() -> None:
                         st.session_state.reminder_actions[name][reminder_index] = {"status": "snoozed", "until": datetime.now() + timedelta(minutes=snooze_minutes)}
                         st.session_state.snooze_open[snooze_key] = False
                         st.rerun()
-        st.markdown('<p style="color:#f3d4bb; margin-top:1rem;">Tapping “Took it” clears that medication’s dose alert.</p></div>', unsafe_allow_html=True)
+        st.markdown('<p style="color:#3e2b25; margin-top:1rem;">Tapping “Took it” clears that medication’s dose alert.</p></div>', unsafe_allow_html=True)
 
 
 def render_medication_list_page() -> None:
@@ -1867,6 +1930,7 @@ def render_profile_page() -> None:
                     st.session_state.current_page = "dashboard"
                     st.rerun()
 
+render_account_bar()
 
 if st.session_state.current_page == "dashboard":
     render_dashboard_page()
