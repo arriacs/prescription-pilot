@@ -157,7 +157,8 @@ def load_saved_state(user_name: str) -> tuple[pd.DataFrame, list[str], dict, dic
             "Frequency": frequency,
             "image": image_name,
         })
-        images[name] = {"name": image_name, "bytes": image_bytes}
+        if image_name and image_bytes:
+            images[name] = {"name": image_name, "bytes": image_bytes}
         reminder_times[name] = saved_times_to_list(reminder_text)
         time_slots[name] = saved_slots_to_list(slot, len(reminder_times[name]))
         provider_approvals[name] = bool(approved)
@@ -181,7 +182,7 @@ def initialize_state() -> None:
             st.session_state.healthcare_provider_approved,
         ) = load_saved_state(user_name)
         st.session_state.state_loaded_for_user = user_name
-        st.session_state.pop("remainder_actions", None)
+        st.session_state.pop("reminder_actions", None)
     if "reminder_actions" not in st.session_state:
         st.session_state.reminder_actions = {
             name: {
@@ -464,11 +465,14 @@ def add_medication(
     route: str,
     frequency: str,
     reminder_times: list[time],
-    image_name: str,
-    image_bytes: bytes,
-    time_slots: list[str],
+    image_name: str | None = None,
+    image_bytes: bytes | None = None,
+    time_slots: list[str] | None = None,
 ) -> None:
     """Append one completed medication row to MedicationProfile for the logged-in user."""
+    stored_image_name = image_name or ""
+    stored_image_bytes = image_bytes or b""
+    stored_time_slots = time_slots or []
     new_row = pd.DataFrame(
         [
             {
@@ -476,7 +480,7 @@ def add_medication(
                 "Dosage": dosage,
                 "Route": route,
                 "Frequency": frequency,
-                "image": image_name,
+                "image": stored_image_name,
             }
         ],
         columns=PROFILE_COLUMNS,
@@ -485,25 +489,29 @@ def add_medication(
         [st.session_state.medication_profile, new_row], ignore_index=True
     )
     st.session_state.medication_names.append(name)
-    st.session_state.medication_images[name] = {
-        "name": image_name,
-        "bytes": image_bytes,
-    }
+    if stored_image_name and stored_image_bytes:
+        st.session_state.medication_images[name] = {
+            "name": stored_image_name,
+            "bytes": stored_image_bytes,
+        }
+    else:
+        st.session_state.medication_images.pop(name, None)
     st.session_state.medication_reminder_times[name] = reminder_times
     st.session_state.reminder_actions[name] = {
         index: {"status": "active", "until": None}
         for index in range(len(reminder_times))
     }
-    st.session_state.medication_time_slots[name] = time_slots
+    st.session_state.medication_time_slots[name] = stored_time_slots
     st.session_state.healthcare_provider_approved[name] = False
     with sqlite3.connect(DATABASE_FILE) as connection:
         connection.execute(
             """INSERT INTO MedicationProfile
                (user_name, medication_name, medication_type, dosage, route, frequency,
                 image_name, image_bytes, reminder_time, time_slot)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (st.session_state.user_name, name, medication_type, dosage, route, frequency,
-             image_name, image_bytes, times_to_storage(reminder_times), slots_to_storage(time_slots)),
+             stored_image_name, stored_image_bytes, times_to_storage(reminder_times),
+             slots_to_storage(stored_time_slots)),
         )
 
 
@@ -981,7 +989,7 @@ def render_account_bar() -> None:
     with bar_right:
         st.button("Log out", key="logout_button", on_click=log_out, use_container_width=True)
 
-@st.fragment(run_every="60s")
+@st.fragment(run_every="15s")
 def render_dashboard_page() -> None:
     products = load_fda_products()
     dashboard_user_name = escape(str(st.session_state.get("user_name", "")).strip() or "User")
@@ -1066,22 +1074,37 @@ def render_dashboard_page() -> None:
                 action_state = st.session_state.reminder_actions.get(name, {}).get(
                     reminder_index, {"status": "active", "until": None}
                 )
+                occurrence_key = now.date().isoformat()
+                if action_state.get("occurrence") != occurrence_key:
+                    action_state = {
+                        "status": "active",
+                        "until": None,
+                        "occurrence": occurrence_key,
+                    }
+                    st.session_state.reminder_actions[name][reminder_index] = action_state
                 snooze_until = action_state.get("until")
                 if action_state.get("status") == "taken":
+                    continue
+                reminder_due_at = datetime.combine(now.date(), reminder_time)
+                if now < reminder_due_at:
                     continue
                 if st.session_state.snooze_open.get(snooze_key, False):
                     # Keep the notification visible so the user can choose a snooze duration
                     # even if the exact reminder minute has passed.
                     due_medications.append((name, reminder_time, reminder_index, False, marker))
                     continue
-                if snooze_until:
-                    if now < snooze_until:
-                        continue
-                    # Once the snooze period ends, show the dose again.
-                    due_medications.append((name, reminder_time, reminder_index, True, marker))
+                if action_state.get("status") == "snoozed" and snooze_until and now < snooze_until:
                     continue
-                if now.hour == reminder_time.hour and now.minute == reminder_time.minute:
-                    due_medications.append((name, reminder_time, reminder_index, False, marker))
+                # Once due, keep showing the notification until it is taken or snoozed.
+                due_medications.append(
+                    (
+                        name,
+                        reminder_time,
+                        reminder_index,
+                        action_state.get("status") == "snoozed",
+                        marker,
+                    )
+                )
 
         if not due_medications:
             if st.session_state.medication_names:
@@ -1101,7 +1124,11 @@ def render_dashboard_page() -> None:
                 st.markdown(f'<div class="dose-alert" style="margin:0;"><div class="dose-dot {marker}"></div><div><strong>{escape(name)}</strong><span>{escape(alert_text)}</span></div></div>', unsafe_allow_html=True)
             with dose_row[1]:
                 if st.button("Took It", key=f"dashboard_took_{name}_{reminder_index}", use_container_width=True):
-                    st.session_state.reminder_actions[name][reminder_index] = {"status": "taken", "until": None}
+                    st.session_state.reminder_actions[name][reminder_index] = {
+                        "status": "taken",
+                        "until": None,
+                        "occurrence": now.date().isoformat(),
+                    }
                     st.session_state.snooze_open[f"{name}_{reminder_index}"] = False
                     st.rerun()
             with dose_row[2]:
@@ -1111,20 +1138,27 @@ def render_dashboard_page() -> None:
                         st.session_state.snooze_open[snooze_key] = True
                         st.rerun()
                 else:
-                    snooze_minutes = st.selectbox(
-                        f"Snooze duration for {name}",
-                        [0, 5, 10, 20, 30, 60],
-                        format_func=lambda minutes: "Choose time" if minutes == 0 else (f"{minutes} min" if minutes < 60 else "1 hour"),
-                        index=0,
-                        key=f"dashboard_snooze_duration_{name}_{reminder_index}",
-                        label_visibility="collapsed",
-                    )
-                    if snooze_minutes:
-                        st.session_state.reminder_actions[name][reminder_index] = {"status": "snoozed", "until": datetime.now() + timedelta(minutes=snooze_minutes)}
-                        st.session_state.snooze_open[snooze_key] = False
-                        st.rerun()
+                    # Show each duration immediately as its own horizontal row.
+                    for snooze_minutes, snooze_label in (
+                        (5, "5 minutes"),
+                        (10, "10 minutes"),
+                        (20, "20 minutes"),
+                        (30, "30 minutes"),
+                        (60, "1 hour"),
+                    ):
+                        if st.button(
+                            snooze_label,
+                            key=f"dashboard_snooze_option_{name}_{reminder_index}_{snooze_minutes}",
+                            use_container_width=True,
+                        ):
+                            st.session_state.reminder_actions[name][reminder_index] = {
+                                "status": "snoozed",
+                                "until": datetime.now() + timedelta(minutes=snooze_minutes),
+                                "occurrence": now.date().isoformat(),
+                            }
+                            st.session_state.snooze_open[snooze_key] = False
+                            st.rerun()
         st.markdown('<p style="color:#3e2b25; margin-top:1rem;">Tapping “Took it” clears that medication’s dose alert.</p></div>', unsafe_allow_html=True)
-
 
 def render_medication_list_page() -> None:
     """Render a print-friendly medication reconciliation list."""
@@ -1230,7 +1264,7 @@ def render_add_medication_page() -> None:
     frequency = build_frequency_direction(directions_how_often, directions_recurrence, directions_day, directions_day_of_month)
     time_slots, reminder_times, reminder_error = render_reminder_blocks("add_reminder")
     st.caption("Only enter the time you need to take this medication.")
-    uploaded_image = st.file_uploader("Clear picture of the pill, liquid bottle, or inhaler", type=["png", "jpg", "jpeg", "webp"], key="add_medication_image")
+    uploaded_image = st.file_uploader("Optional: Clear picture of the pill, liquid bottle, or inhaler", type=["png", "jpg", "jpeg", "webp"], key="add_medication_image")
     submitted = st.button("Save medication", type="primary", use_container_width=True)
     if submitted:
         missing = []
@@ -1242,11 +1276,11 @@ def render_add_medication_page() -> None:
         if not directions_unit.strip(): missing.append("directions unit")
         if not directions_how_often.strip(): missing.append("how often")
         if reminder_error: missing.append(reminder_error)
-        if uploaded_image is None: missing.append("medication image")
+        add_medication(medication_name.strip().upper(), medication_type, dosage.strip(), route, frequency.strip(), reminder_times, uploaded_image.name if uploaded_image else None, uploaded_image.getvalue() if uploaded_image else None, time_slots=time_slots)
         if missing:
             st.error("Please provide: " + ", ".join(missing) + ".")
         else:
-            add_medication(medication_name.strip().upper(), medication_type, dosage.strip(), route, frequency.strip(), reminder_times, uploaded_image.name, uploaded_image.getvalue(), time_slots=time_slots)
+            add_medication(medication_name.strip().upper(), medication_type, dosage.strip(), route, frequency.strip(), reminder_times, uploaded_image.name if uploaded_image else None, uploaded_image.getvalue() if uploaded_image else None, time_slots=time_slots)
             st.session_state.selected_medication_index = len(st.session_state.medication_names) - 1
             st.session_state.current_page = "profile"
             st.rerun()
