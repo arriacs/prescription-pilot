@@ -1075,7 +1075,11 @@ def render_dashboard_page() -> None:
     with dashboard_right:
         st.markdown('<div class="dashboard-green"><div class="dashboard-kicker">Notification when a dose is due</div><h2>Time to take your medication</h2>', unsafe_allow_html=True)
         due_medications = []
+        seen_names = set()
         for index, name in enumerate(st.session_state.medication_names):
+            if name in seen_names:
+                continue
+            seen_names.add(name)
             record = st.session_state.medication_profile.iloc[index]
             if not recurrence_matches_current_day(str(record["Frequency"]), now):
                 continue
