@@ -1,0 +1,75 @@
+drug,x,y,effects
+alpelisib,0.6170574239780602,0.43911102676579467,diarrhea | hyperglycemia | stomatitis
+apremilast,0.14846409867359625,-0.025516525096362146,diarrhea | headache | nausea
+armodafinil,-0.15542222140323136,-0.3564923235511227,dizziness | headache | insomnia | nausea
+atorvastatin,0.1487398303140268,0.6212370490506913,arthralgia | diarrhea | nasopharyngitis | pain in extremity | urinary tract infection
+atorvastatin calcium propylene glycol solvate,0.1487398303140268,0.6212370490506913,arthralgia | diarrhea | nasopharyngitis | pain in extremity | urinary tract infection
+atorvastatin calcium trihydrate,0.1487398303140268,0.6212370490506913,arthralgia | diarrhea | nasopharyngitis | pain in extremity | urinary tract infection
+bepirovirsen sodium,-0.6839156404197339,0.16450367651662184,fatigue | headache | injection site reactions | pyrexia
+bexagliflozin,-0.26079198170500445,0.732024564085059,female genital mycotic infection | increased urination | urinary tract infection
+bezlotoxumab,-0.6245959939872107,0.23632152699328182,headache | pyrexia
+canagliflozin,-0.2607919817050046,0.7320245640850589,female genital mycotic infection | increased urination | urinary tract infection
+certolizumab pegol,-0.007378005190161585,0.7567608490651155,rash | upper respiratory tract infection | urinary tract infection
+crinecerfont,-0.44535717661267715,0.27784356849314196,arthralgia | back pain | decreased appetite | dizziness | fatigue | headache | myalgia
+cyclobenzaprine hydrochloride,-0.3204384230254681,-0.5462256122986375,constipation | dizziness | dry mouth | dyspepsia | fatigue | nausea | somnolence
+dapagliflozin,-0.11563451272816137,0.7474428769539976,female genital mycotic infection | nasopharyngitis | urinary tract infection
+denosumab,-0.43664639584808373,0.6106342870653944,arthralgia | back pain | nasopharyngitis
+deutetrabenazine,0.03212023219120445,0.3832748586485049,diarrhea | dry mouth | fatigue | somnolence
+diclofenac potassium,0.023013001439956705,-0.6684471651498703,dizziness | nausea
+dimethyl fumarate,0.5416077553704619,0.0714098570352946,abdominal pain | diarrhea | flushing | nausea
+doxepin hydrochloride,-0.5177875732549152,-0.46361974162614894,constipation | dizziness | dry mouth | fatigue | somnolence
+efanesoctocog alfa,-0.4894450384927218,0.22481809038185546,arthralgia | headache
+empagliflozin,-0.1924976174650592,0.7467885656673233,female genital mycotic infection | urinary tract infection
+ensifentrine,0.2953944630125519,0.6451950905902483,back pain | diarrhea | hypertension | urinary tract infection
+famotidine,-0.12275805636811814,0.0684462941266655,constipation | diarrhea | dizziness | headache
+fenoprofen calcium,-0.2852215542233203,-0.4543545222122575,asthenia | constipation | dizziness | dyspepsia | headache | nausea | nervousness | peripheral edema | somnolence
+ferumoxytol non-stoichiometric magnetite,-0.007095350687983132,-0.11775204396593784,constipation | diarrhea | dizziness | headache | hypotension | nausea | peripheral edema
+gadobutrol,-0.15913664843450812,-0.29451139174926344,dizziness | headache | nausea
+glipizide,0.5926943257368351,0.3328567211867298,diarrhea | dizziness | flatulence | hypoglycemia | nervousness | tremor
+glycopyrrolate,0.7447050086639916,-0.24114149707745505,constipation | dry mouth | flushing | nasal congestion | vomiting
+ibandronate sodium,-0.14312525058098885,0.38990189840868467,back pain | diarrhea | dyspepsia | headache | myalgia | pain in extremity
+indomethacin,-0.20414907775489738,-0.3209303499599062,dizziness | dyspepsia | headache | nausea
+lenacapavir sodium,-0.07090551959394777,-0.4629769063377718,headache | injection site reactions | nausea
+levocetirizine dihydrochloride,0.48881162087262225,0.321444095634973,constipation | diarrhea
+linezolid,0.3331122513723628,-0.1380744129734088,anemia | diarrhea | headache | nausea | vomiting
+liraglutide,0.5794314132502331,-0.0982884382961962,constipation | decreased appetite | diarrhea | dyspepsia | nausea | vomiting
+meropenem,0.33608123812680435,-0.08214807520707444,anemia | constipation | diarrhea | headache | nausea | rash | vomiting
+metaxalone,0.5186011650765904,-0.40867461075389194,nausea | vomiting
+methoxy polyethylene glycol-epoetin beta,0.3952015868299042,0.5767728446513578,diarrhea | hypertension | nasopharyngitis
+methylphenidate hydrochloride,-0.7006105023183175,-0.16314686848497895,abdominal pain | anorexia | headache | insomnia
+mirtazapine,-0.5153477500982182,-0.6019535168940432,dizziness | increased appetite | somnolence | weight gain
+mitapivat,-0.5579114597245108,0.07593709840364632,headache | insomnia
+morphine sulfate,0.13382790369416456,-0.3839560315985537,constipation | headache | nausea | somnolence | vomiting
+nebivolol hydrochloride,-0.6325551846463459,0.01798502206009946,fatigue | headache
+nitroglycerin,-0.4438050024788097,-0.19504885880833578,dizziness | headache
+oxycodone hydrochloride,0.0330249235907269,-0.48842264398827173,asthenia | constipation | dizziness | headache | insomnia | nausea | pruritus | somnolence | vomiting
+pantoprazole sodium,0.17954782727347196,-0.1552058041867755,abdominal pain | arthralgia | diarrhea | dizziness | flatulence | headache | nausea | vomiting
+paricalcitol,0.5593800418449597,-0.426068628036328,edema | nausea | vomiting
+phenylephrine hydrochloride,0.2644237122297757,-0.3661112635844086,headache | nausea | nervousness | vomiting
+piflufolastat f-18,-0.6908657929830303,0.0389963122698681,dysgeusia | fatigue | headache
+piroxicam,-0.008524771609440691,0.017960498942884307,abdominal pain | constipation | diarrhea | dizziness | edema | flatulence | headache | nausea | rash
+ranolazine,-0.11776702137550395,-0.26188323833797034,constipation | dizziness | headache | nausea
+rivastigmine,0.5334822271116284,-0.14905760053283976,diarrhea | nausea | vomiting
+rufinamide,-0.33069598125044236,-0.3050572374645047,dizziness | fatigue | headache | nausea | somnolence
+saxagliptin hydrochloride,-0.3470642968355049,0.4382966510247934,headache | upper respiratory tract infection | urinary tract infection
+secukinumab,0.367506635378151,0.5241618843262728,diarrhea | nasopharyngitis | upper respiratory tract infection
+semaglutide,0.5554158982187187,-0.059410906493251495,abdominal pain | constipation | decreased appetite | diarrhea | nausea | vomiting
+sotagliflozin,0.4693128076762773,0.5606688630544652,diarrhea | hypoglycemia | urinary tract infection | volume depletion
+sugammadex sodium,0.3074618953638432,-0.4392174534435295,headache | hypotension | nausea | pain | vomiting
+tenofovir disoproxil fumarate,0.25404030381096654,0.15052111299333606,asthenia | depression | diarrhea | headache | nausea | pain | rash
+teriparatide,0.38332969221740937,-0.6093462223107571,arthralgia | nausea | pain
+teriparatide acetate,0.38332969221740926,-0.6093462223107571,arthralgia | nausea | pain
+thalidomide,-0.5969593238798416,-0.23999874807510985,headache | rash | somnolence
+tiratricol,0.6876024688486665,0.18428919034751168,diarrhea | hyperhidrosis | rash | vomiting
+tizanidine hydrochloride,-0.37436894779983376,-0.6745671438116699,asthenia | dizziness | dry mouth | somnolence
+tolterodine tartrate,-0.35973488647708957,0.07859084004209578,abdominal pain | constipation | dry mouth | headache
+tradipitant,-0.6128207529910483,-0.10587738104961839,fatigue | headache | somnolence
+tramadol hydrochloride,0.04819479147663492,-0.5310365086866741,constipation | dizziness | dry mouth | flushing | headache | insomnia | nausea | pruritus | somnolence | vomiting
+trastuzumab,0.16223954817098188,0.043624266972009475,chills | diarrhea | headache | nausea
+trastuzumab-strf,0.1622395481709819,0.04362426697200954,chills | diarrhea | headache | nausea
+trofinetide,0.6762457338480515,0.11215544568194365,diarrhea | vomiting
+ubrogepant,0.16366024048300323,-0.6934545115290205,nausea | somnolence
+valsartan,-0.503584473261233,-0.11039755930035211,abdominal pain | dizziness | fatigue | headache
+vilazodone hydrochloride,0.5401932713771904,-0.19392050945825862,diarrhea | insomnia | nausea | vomiting
+zilurgisertib fumarate,-0.12766842731667427,-0.5597437688554961,arthralgia | epistaxis | headache | nausea | upper respiratory tract infection
+zoledronic acid,-0.5335956440132266,0.393284386898697,arthralgia | headache | myalgia | pain in extremity | pyrexia
