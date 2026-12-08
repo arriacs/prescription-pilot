@@ -24,7 +24,7 @@ st.set_page_config(
 
 
 PROFILE_COLUMNS = ["Medication Type", "Dosage", "Route", "Frequency", "image"]
-FDA_PRODUCTS_FILE = Path(__file__).parent / "FDA" / "Products.csv"
+FDA_PRODUCTS_FILE = Path(__file__).parent / "data" / "Products.csv"
 DATABASE_FILE = Path(__file__).parent / "prescription_pilot.db"
 LOGIN_IMAGE_FILE = Path(__file__).parent / "Prescription_Pilot_Image.jpg"
 DRUG_MAP_FILE = Path(__file__).parent / "data" / "my_drug_map.csv"  # exported by the side-effect analysis notebook
